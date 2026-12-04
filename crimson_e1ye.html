@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Crimson Eye</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const COLS = 100, RAMP = " .'`:;-~=+*xX#%&@", NR = RAMP.length - 1;
+const PAL = ['#7a0014', '#e01428', '#9a9a9a', '#f2eded', '#e4808c'];
+let W, H, dpr, cw, ch, rows, atlas, aw, ah, unit;
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+function hash(x, y) { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); }
+function vnoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const s = t => t * t * (3 - 2 * t);
+  const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+  const u = s(xf), v = s(yf);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+function buildAtlas() {
+  aw = Math.ceil(cw * dpr); ah = Math.ceil(ch * dpr);
+  atlas = document.createElement('canvas');
+  atlas.width = aw * NR; atlas.height = ah * PAL.length;
+  const a = atlas.getContext('2d');
+  a.font = (ah * 0.8) + 'px monospace';
+  a.textAlign = 'center'; a.textBaseline = 'middle';
+  for (let ci = 0; ci < PAL.length; ci++) {
+    a.fillStyle = PAL[ci];
+    for (let k = 1; k <= NR; k++) a.fillText(RAMP[k], (k - 1) * aw + aw / 2, ci * ah + ah / 2);
+  }
+}
+function resize() {
+  dpr = 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  cw = W / COLS; ch = cw * 2; rows = Math.ceil(H / ch);
+  unit = W * 0.52;
+  buildAtlas();
+}
+addEventListener('resize', resize);
+resize();
+
+// ---- state ----
+let gx = 0, gy = 0, tx = 0, ty = 0, pupil = 1, down = false;
+let lastTouch = -1e9, glitch = 0, nextWander = 0;
+let blinkAt = 2, bt = 1;
+const gyro = { on: false, x: 0, y: 0 };
+
+function setTarget(x, y) {
+  tx = clamp((x / W * 2 - 1) * 1.15, -1, 1);
+  ty = clamp((y / H * 2 - 1) * 1.15, -1, 1);
+  lastTouch = performance.now();
+}
+cv.addEventListener('pointerdown', e => {
+  down = true; glitch = 1; setTarget(e.clientX, e.clientY);
+  if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
+    DeviceOrientationEvent.requestPermission().catch(() => {});
+  }
+});
+cv.addEventListener('pointermove', e => { setTarget(e.clientX, e.clientY); });
+const up = () => { down = false; };
+cv.addEventListener('pointerup', up);
+cv.addEventListener('pointercancel', up);
+addEventListener('deviceorientation', e => {
+  if (e.gamma == null) return;
+  gyro.on = true;
+  gyro.x = clamp(e.gamma / 25, -1, 1);
+  gyro.y = clamp((e.beta - 50) / 25, -1, 1);
+});
+
+let last = 0, tPrev = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - last < 40) return;   // ~25 fps
+  last = now;
+  const t = now / 1000;
+  const dt = Math.min(0.1, (now - tPrev) / 1000); tPrev = now;
+
+  // gaze
+  const idle = now - lastTouch > 2500;
+  if (idle) {
+    if (gyro.on) { tx = gyro.x; ty = gyro.y; }
+    else if (t > nextWander) {
+      tx = (Math.random() * 2 - 1) * 0.9; ty = (Math.random() * 2 - 1) * 0.5;
+      nextWander = t + 1.2 + Math.random() * 2;
+    }
+  }
+  const k = Math.min(1, dt * 10);
+  gx += (tx - gx) * k; gy += (ty - gy) * k;
+  pupil += ((down ? 0.5 : 1) - pupil) * Math.min(1, dt * 12);
+  glitch = Math.max(0, glitch - dt * 2.5);
+
+  // blink
+  if (bt >= 1 && t > blinkAt) { bt = 0; }
+  let open = 0.92;
+  if (bt < 1) {
+    bt += dt / 0.2;
+    open *= 1 - Math.sin(Math.min(1, bt) * Math.PI);
+    if (bt >= 1) blinkAt = t + 2 + Math.random() * 4;
+  }
+  const pup = pupil * (1 + 0.06 * Math.sin(t * 2.2));
+
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+
+  const cxm = W / 2, cym = H / 2;
+  const icx = gx * 0.45, icy = gy * 0.2;
+  const ir = 0.40;
+  const flick = Math.floor(t * 8);
+  const r0 = Math.max(0, Math.floor((cym - 0.85 * unit) / ch));
+  const r1 = Math.min(rows, Math.ceil((cym + 0.85 * unit) / ch));
+
+  for (let cy = r0; cy < r1; cy++) {
+    const gl = (glitch > 0.01 && hash(cy, Math.floor(t * 30)) < 0.07 * glitch)
+      ? Math.floor((hash(cy, 5) - 0.5) * 16) : 0;
+    for (let cx = 0; cx < COLS; cx++) {
+      const X = (cx + 0.5 + gl) * cw, Y = (cy + 0.5) * ch;
+      const u = (X - cxm) / unit, v = (Y - cym) / unit;
+      const e = 1 - u * u;
+      let lum = 0, red = 0;
+      let inside = false, upL = 0, loL = 0;
+
+      if (e > 0) {
+        const f = Math.pow(e, 0.6);
+        upL = 0.60 * open * f; loL = 0.40 * open * f;
+        inside = v > -upL && v < loL;
+      }
+
+      if (inside) {
+        const nx = u, ny = v * 1.2;
+        const nz = Math.sqrt(Math.max(0.05, 1 - nx * nx * 0.7 - ny * ny * 0.5));
+        const dx = (u - icx) * (1 + Math.abs(icx) * 0.5);
+        const dy = (v - icy);
+        const d = Math.hypot(dx, dy);
+        const ang = Math.atan2(dy, dx);
+        const pr = ir * 0.52 * pup;
+
+        if (d < ir) {
+          if (d < pr) {
+            lum = 0; red = 0;
+            if (Math.hypot(dx + 0.06, dy + 0.06) < 0.03) lum = 1;
+          } else {
+            const tt = (d - pr) / (ir - pr);
+            let streak = 0.5 + 0.5 * Math.sin(ang * 34 + vnoise(ang * 4, d * 10) * 4);
+            streak = Math.pow(streak, 1.5);
+            lum = 0.3 + 0.55 * (1 - streak) * (1 - tt * 0.3);
+            red = streak * 0.95;
+            if (d < pr * 1.15) lum *= 0.5;
+            if (d > ir * 0.9) { lum *= 0.3; red *= 0.5; }
+          }
+        } else if (d < ir + 0.04) {
+          lum = 0.1; red = 0.3;
+        } else {
+          lum = (0.55 + 0.45 * nz) * (0.9 + 0.1 * hash(cx, cy));
+          const vv = Math.pow(Math.abs(Math.sin(ang * 16 + vnoise(u * 7, v * 7) * 6)), 8);
+          const vein = vv * sstep(ir + 0.03, ir + 0.6, d);
+          const corner = Math.pow(Math.abs(u), 4) * 0.8;
+          red = Math.min(1, vein * 1.3 + corner);
+          lum *= (1 - 0.5 * vein);
+          if (Math.abs(u) > 0.84) { red = 1; lum *= 0.7; }
+        }
+        const edge = Math.min(v + upL, loL - v);
+        if (edge < 0.07) {
+          const kk = edge / 0.07;
+          lum *= 0.2 + 0.8 * kk;
+          if (edge < 0.014) lum = 0.04;
+        }
+      } else {
+        let dd;
+        if (e > 0) dd = v <= -upL ? (-upL - v) : (v - loL);
+        else dd = 0.1 + (Math.abs(u) - 1);
+        const n = vnoise(u * 8 + 3, v * 8);
+        const band = Math.sin((u * 1.3 + v) * 16 + vnoise(u * 3, v * 3) * 3) > 0.15 ? 1 : 0.25;
+        const p = Math.max(0, 1 - dd * 1.8) * n * n * band;
+        if (hash(cx, cy) < p * 0.9) {
+          lum = 0.4 + 0.55 * hash(cx + 1, cy + 2);
+          red = hash(cx + 7, cy + 3) > 0.72 ? 0.9 : 0;
+        }
+        if (e > 0 && v < 0 && dd > 0.05 && dd < 0.08) { lum = 0.7; red = 0.25; }
+      }
+
+      lum += (hash(cx, cy + flick) - 0.5) * 0.08;
+      const kc = Math.round(clamp(lum, 0, 1) * NR);
+      if (kc < 1) continue;
+      let ci;
+      if (red > 0.55) ci = lum > 0.5 ? 1 : 0;
+      else if (red > 0.25) ci = 4;
+      else ci = lum > 0.65 ? 3 : 2;
+      ctx.drawImage(atlas, (kc - 1) * aw, ci * ah, aw, ah,
+        Math.floor(cx * cw * dpr), Math.floor(cy * ch * dpr), aw, ah);
+    }
+  }
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
